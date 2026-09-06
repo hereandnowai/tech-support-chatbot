@@ -1,0 +1,12 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 .github/hooks/scripts/run_tests.py stop",
+        "windows": "python .github/hooks/scripts/run_tests.py stop",
+        "timeout": 300
+      }
+    ]
+  }
+}

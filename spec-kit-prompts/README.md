@@ -1,0 +1,45 @@
+# Spec Kit prompts — Caramel AI
+
+One file per stage. Open the file, copy the fenced block, paste it into
+Copilot Chat (agent mode), press Enter. Do them in order.
+
+| Step | File | Slash command | Creates |
+|---|---|---|---|
+| 1 | `01-constitution.md` | `/speckit-constitution` | `.specify/memory/constitution.md` |
+| 2 | `02-specify.md` | `/speckit-specify` | `specs/001-caramel-ai/spec.md` |
+| 3 | `03-plan.md` | `/speckit-plan` | `specs/001-caramel-ai/plan.md` (+ research, data-model, contracts) |
+| 4 | `04-tasks.md` | `/speckit-tasks` | `specs/001-caramel-ai/tasks.md` |
+| 5 | `05-tasks-to-issues.md` | `/speckit-taskstoissues` | one GitHub issue per task *(optional)* |
+| 6 | `06-implement.md` | `/speckit-implement` | the whole app |
+
+## Before step 1 — install Spec Kit into this folder (once)
+
+```bash
+uv tool install specify-cli --from git+https://github.com/github/spec-kit.git
+specify init . --integration copilot --script sh --force
+```
+
+Verified on 7 September 2026: this **merges** into the existing `.github/`
+folder. `copilot-instructions.md`, `skills/`, and `hooks/` are untouched. It
+adds `.github/skills/speckit-*/` (the commands) and `.specify/` (templates and
+scripts). Reload the VS Code window afterwards so Copilot picks up the new
+skills.
+
+## Command names
+
+This Spec Kit version uses **hyphens**: `/speckit-constitution`. Older
+versions and the GitHub README use dots: `/speckit.constitution`. If the
+hyphen form doesn't autocomplete in Copilot Chat, use the dot form — the
+prompt text is identical.
+
+## Rules that keep a smaller model on track
+
+- **`prd.md` is the source of truth.** Every prompt points at it. If the
+  model invents something not in the PRD, say "that is not in prd.md, remove it."
+- **One stage per chat message.** Don't chain "now do plan and tasks." Paste
+  one block, wait, check the output file, paste the next.
+- **Tests are opt-in in Spec Kit.** Step 2 and step 4 ask for them explicitly.
+  Without that, `tasks.md` has no test tasks and the hooks in `.github/hooks/`
+  have nothing to run.
+- **Check the file, not the chat.** After each step open the file it created.
+  The chat summary is often rosier than the file.

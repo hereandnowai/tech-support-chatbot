@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "hooks": {
+    "postToolUse": [
+      {
+        "type": "command",
+        "bash": "python3 .github/hooks/scripts/run_tests.py post-tool",
+        "powershell": "python .github/hooks/scripts/run_tests.py post-tool",
+        "timeoutSec": 180
+      }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "bash": "python3 .github/hooks/scripts/run_tests.py stop",
+        "powershell": "python .github/hooks/scripts/run_tests.py stop",
+        "timeoutSec": 300
+      }
+    ]
+  }
+}
