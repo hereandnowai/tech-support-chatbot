@@ -1,31 +1,29 @@
 ---
 name: react-frontend
-description: Build a small React chat UI with Vite — functional components, useState for the message array, controlled input, fetch to a FastAPI backend, loading indicator, suggested-prompt chips, copy button, and a mock ticket form. Use when the PRD calls for React instead of a static HTML page, when scaffolding with npm create vite, configuring the Vite dev proxy to avoid CORS, or building the production bundle for FastAPI to serve. Covers StrictMode double-fetch, VITE_ env exposure, and the two-server workflow.
+description: Build the Caramel AI chat UI in React + TypeScript with Vite — typed API client with the error envelope, useChat hook with sessionStorage, components with CSS modules and Vitest tests, native dialog, accessibility, error-and-retry, Vite dev proxy to FastAPI, and npm run build served by the backend. Use for anything under frontend/. Covers the stale-state bug, StrictMode double effects, VITE_ exposure, and the two-process dev workflow.
 ---
 
-# React frontend — Vite chat UI
+# React + TypeScript frontend (Vite)
 
 ## When to use
 
-Only if the PRD is changed from `static/index.html` to React. The current PRD
-is vanilla HTML because React adds ~40 minutes of setup to a two-hour class.
-If React is required, this is how to keep that cost down.
+Any file under `frontend/`. The layout is fixed in `prd.md` section 2.
 
 ## Scaffold
 
 ```bash
-npm create vite@latest frontend -- --template react
-cd frontend && npm install && npm run dev      # http://localhost:5173
+npm create vite@latest frontend -- --template react-ts
+cd frontend && npm install
 ```
 
-Delete `App.css`, `index.css` contents, and the logo imports. Start `App.jsx`
-empty. Learners lose time editing around the Vite boilerplate.
+Delete the boilerplate: `App.css` contents, `index.css` contents, the logo
+imports and the counter in `App.tsx`. Keep `main.tsx` and `StrictMode`.
 
-## Dev proxy — do this first, it removes CORS from the class
+## Dev proxy — first thing, removes CORS from the class
 
-`frontend/vite.config.js`:
+`frontend/vite.config.ts`:
 
-```js
+```ts
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -35,92 +33,162 @@ export default defineConfig({
 });
 ```
 
-Now `fetch("/api/chat")` in React reaches FastAPI with no CORS middleware and
-no hardcoded host. Same code works unchanged in the production build.
+Every call in `api/client.ts` uses a relative `/api/...` URL. In dev the
+proxy forwards it; in production FastAPI serves both, same origin. Never
+hardcode `http://localhost:8000` in client code.
 
-## One component is enough
+## Types mirror the API — `src/types.ts`
 
-```jsx
-import { useState } from "react";
+```ts
+export type Role = "user" | "assistant";
+export interface Message { role: Role; content: string }
+export interface ChatRequest { history: Message[] }
+export interface ChatResponse { reply: string; source: string | null }
+export interface TicketRequest { name: string; email: string; summary: string }
+export interface TicketResponse { ticket_id: string; status: "submitted" }
+export interface Health { status: "ok"; model: string; llm_configured: boolean }
+export interface ApiErrorBody { error: { code: string; message: string; request_id?: string } }
+```
 
-export default function App() {
-  const [history, setHistory] = useState([]);       // [{role, content}]
-  const [input, setInput] = useState("");
-  const [busy, setBusy] = useState(false);
+Field names match `backend/app/schemas.py` exactly, including `snake_case`
+where the API uses it. When `tsc` fails after a backend change, fix
+`types.ts` first.
 
-  async function send(text) {
-    if (!text.trim() || busy) return;
-    const next = [...history, { role: "user", content: text }];
-    setHistory(next);
-    setInput("");
-    setBusy(true);
+## The only `fetch` — `src/api/client.ts`
+
+```ts
+export class ApiError extends Error {
+  constructor(public status: number, public code: string, message: string,
+              public requestId?: string) { super(message); }
+}
+
+async function parseError(r: Response): Promise<ApiError> {
+  try {
+    const { error } = (await r.json()) as ApiErrorBody;          // envelope from prd.md §7
+    return new ApiError(r.status, error.code, error.message, error.request_id);
+  } catch {
+    return new ApiError(r.status, "HTTP_ERROR", r.statusText);
+  }
+}
+
+async function post<TReq, TRes>(path: string, body: TReq): Promise<TRes> {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw await parseError(r);
+  return r.json() as Promise<TRes>;
+}
+
+export const postChat   = (b: ChatRequest)   => post<ChatRequest, ChatResponse>("/api/chat", b);
+export const postTicket = (b: TicketRequest) => post<TicketRequest, TicketResponse>("/api/tickets", b);
+export const getHealth  = async (): Promise<Health> => {
+  const r = await fetch("/api/health");
+  if (!r.ok) throw new ApiError(r.status, "health check failed");
+  return r.json();
+};
+```
+
+## State — `src/hooks/useChat.ts`
+
+```ts
+type Status = "idle" | "sending" | "error";
+
+const STORAGE_KEY = "caramel.conversation.v1";
+
+function load(): Message[] {
+  try { return JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "[]"); } catch { return []; }
+}
+
+export function useChat() {
+  const [messages, setMessages] = useState<Message[]>(load);
+  useEffect(() => { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(messages)); }, [messages]);
+  const [status, setStatus] = useState<Status>("idle");
+  const [pending, setPending] = useState<string | null>(null);   // text that failed to send
+
+  async function send(text: string) {
+    const next: Message[] = [...messages, { role: "user", content: text }];
+    setMessages(next);                       // optimistic
+    setStatus("sending");
     try {
-      const r = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ history: next }),
-      });
-      const { reply } = await r.json();
-      setHistory([...next, { role: "assistant", content: reply }]);
-    } finally {
-      setBusy(false);
+      const { reply, source } = await postChat({ history: next });
+      setMessages([...next, { role: "assistant", content: reply, source }]);
+      setStatus("idle");
+      setPending(null);
+    } catch {
+      setMessages(messages);                 // roll back the optimistic add
+      setPending(text);                      // so Retry can resend it
+      setStatus("error");
     }
   }
 
-  return (
-    <main>
-      {history.map((m, i) => (
-        <div key={i} className={m.role}>{m.content}</div>
-      ))}
-      {busy && <div className="assistant">…</div>}
-      <form onSubmit={(e) => { e.preventDefault(); send(input); }}>
-        <input value={input} onChange={(e) => setInput(e.target.value)} />
-        <button disabled={busy}>Send</button>
-      </form>
-    </main>
-  );
+  const retry = () => pending && send(pending);
+  const reset = () => { setMessages([]); setStatus("idle"); setPending(null); };
+  return { messages, status, send, retry, reset };
 }
 ```
 
-Send `next`, not `history` — `setHistory` is asynchronous and `history` still
-holds the old array on the line after. This is the number-one bug in the room.
+Send `next`, never `messages`, in the request — `setMessages` is async and
+`messages` is stale on the following line. This is the number-one bug.
 
-Split into `Message.jsx`, `Composer.jsx` only after it works. Not before.
+If `source` lives on the message for display, extend `Message` locally with
+`source?: string | null` in the hook's return type rather than in the API type.
 
-## Hour-2 features, each a few lines
+## Components — one folder each: `.tsx`, `.module.css`, `.test.tsx`
 
-- **Suggested prompts** — an array of strings, `map` to buttons, `onClick={() => send(s)}`.
-  Hide them once `history.length > 0`.
-- **New Chat** — `setHistory([])`. That's the whole feature.
-- **Copy** — `navigator.clipboard.writeText(m.content)` on a button per assistant message.
-- **Typing indicator** — already there: the `busy && …` line.
-- **Talk to a Human** — a `showTicket` boolean, a two-field form, and on
-  submit `setTicketId("IT-2026-" + String(Math.floor(Math.random() * 1e6)).padStart(6, "0"))`.
-  No backend call.
+- **MessageList** — `<div role="log" aria-live="polite">`, scrolls to bottom
+  in a `useEffect` on `messages.length`; renders **Message** (bubble,
+  `From: {source}`, Copy via `navigator.clipboard.writeText`).
+- **Composer** — `<textarea>` with a visible `<label>`; Enter sends,
+  Shift+Enter inserts a newline; `disabled={status === "sending"}`;
+  `onSubmit` calls `e.preventDefault()` or the page reloads.
+- **SuggestedPrompts** — a string array mapped to `<button>`s; render only
+  when `messages.length === 0`.
+- **TicketDialog** — native `<dialog>` opened with `ref.current?.showModal()`.
+  Native dialog gives focus trapping and Escape-to-close for free — do not
+  build a custom modal. Pre-fill `summary` from the last user message.
+- **Header** — title, a health dot from `getHealth()` fetched once on mount
+  (`llm_configured` drives the colour), New Chat button calling `reset()`.
+- **ErrorBanner** — message chosen by `error.code` (`RATE_LIMITED`,
+  `LLM_NOT_CONFIGURED`, network), Retry only when retrying can help.
 
-## Build for one-server deployment
+## Tests — Vitest + Testing Library
 
 ```bash
-npm run build          # writes frontend/dist/
+npm i -D vitest jsdom @testing-library/react @testing-library/user-event @testing-library/jest-dom
 ```
 
-Then in FastAPI, `app.mount("/", StaticFiles(directory="frontend/dist", html=True))`
-**after** all API routes. One port, no proxy, no CORS — same as the vanilla
-HTML version. Do this at the end of class, not the start.
+`vite.config.ts` gets `test: { environment: "jsdom", setupFiles: ["./src/test/setup.ts"] }`.
+Test the hook with `renderHook` and a mocked `api/client`; test components
+with `render` + `userEvent`. Wrap `sessionStorage` reads in try/catch — jsdom
+has it, but a real browser in private mode may throw.
+
+## Styling — CSS modules + tokens
+
+`styles/tokens.css` defines `--color-*`, `--space-*`, `--radius-*`,
+`--font-*`; each component imports its own `X.module.css`. Check contrast at
+AA. No UI framework in this release — recorded in `prd.md` §10.
+
+## Production build
+
+```bash
+npm run build          # → frontend/dist/
+```
+
+FastAPI mounts `dist/` at `/` with `html=True`, declared **after** the API
+routers. One process serves everything. Do this in the last phase, not the
+first.
 
 ## Gotchas
 
-- **StrictMode double-invokes effects in dev.** If a `useEffect` fires a
-  fetch, you'll see two requests. Don't fetch in effects for this app; fetch in
-  the `send` handler only.
-- **Never put the API key in `VITE_*` env vars.** Anything prefixed `VITE_` is
-  inlined into the bundle and visible in DevTools. The key stays in the
-  FastAPI `.env`.
-- **Two terminals.** `uvicorn` in one, `npm run dev` in the other. Learners
-  close one and wonder why the other broke. Say it out loud.
-- **`key={i}`** on the message list is fine here — messages only append.
-- **`e.preventDefault()`** in the form handler or the page reloads and the
-  history is gone. Second most common bug in the room.
-- `npm install` on corporate Wi-Fi with a proxy can take five minutes or fail
-  outright. Have learners run it *before* class or ship `node_modules` on a
-  USB stick.
+- **StrictMode double-runs effects in dev.** A `useEffect` that fetches
+  will fire twice. Fetch health once in an effect (harmless); never fetch
+  chat in an effect — only in the `send` handler.
+- **`VITE_*` env vars are public.** They are inlined into the bundle. The
+  API key never goes near the frontend.
+- **Two processes in development.** `uvicorn` in `backend/`, `npm run dev`
+  in `frontend/`; the proxy only works while both run.
+- **`key={i}` on messages is fine** — the list only appends.
+- **`tsc` errors after a backend change** almost always mean `types.ts`
+  drifted from `schemas.py`. Fix the type, not the call site.

@@ -13,29 +13,32 @@ Both are served on the Google AI Studio free tier through the same Gemini API.
 ## Install and setup
 
 ```bash
-pip install google-genai python-dotenv
+pip install google-genai pydantic-settings
 ```
 
 ```python
-import os
-from dotenv import load_dotenv
+# backend/app/llm.py
 from google import genai
 from google.genai import types
+from .config import settings            # google_api_key, model — from backend/.env
 
-load_dotenv()                                   # must run before os.environ is read
-client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
-MODEL = "gemma-4-26b-a4b-it"
+client = genai.Client(api_key=settings.google_api_key) if settings.google_api_key else None
 ```
 
-Pass `api_key=` explicitly. The SDK also auto-reads `GEMINI_API_KEY` and
-`GOOGLE_API_KEY` from the environment, and the precedence between them is a
-source of "it works on my machine" bugs. Explicit is boring and boring is good.
+Pass `api_key=` explicitly from `settings`. The SDK also auto-reads
+`GEMINI_API_KEY` / `GOOGLE_API_KEY` from the environment, and the precedence
+between them is a source of "works on my machine" bugs. One source of truth:
+`config.py`.
+
+When `client is None` (no key), `GeminiClient.generate` raises
+`ApiError(503, "LLM_NOT_CONFIGURED", ...)`. The app still starts, health
+reports `llm_configured: false`, and the UI shows a clear message.
 
 ## Single call with a system prompt
 
 ```python
 response = client.models.generate_content(
-    model=MODEL,
+    model=settings.model,                       # "gemma-4-26b-a4b-it"
     contents="My Wi-Fi is not working",
     config=types.GenerateContentConfig(
         system_instruction=SYSTEM_PROMPT,
@@ -68,7 +71,7 @@ def to_contents(history: list[dict]) -> list[types.Content]:
     ]
 
 response = client.models.generate_content(
-    model=MODEL,
+    model=settings.model,
     contents=to_contents(history),
     config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
 )
@@ -88,7 +91,7 @@ the async client instead:
 
 ```python
 response = await client.aio.models.generate_content(
-    model=MODEL,
+    model=settings.model,
     contents=to_contents(history),
     config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
 )
@@ -106,14 +109,13 @@ try:
     reply = response.text
 except errors.APIError as e:
     if e.code == 429:
-        reply = "I'm getting a lot of requests right now — please try again in a moment."
-    else:
-        raise
+        raise ApiError(429, "RATE_LIMITED", "The assistant is busy. Please try again in a moment.")
+    raise ApiError(502, "LLM_PROVIDER_ERROR", "The assistant could not respond.")
 ```
 
 - **429** — free-tier quota is per API key, roughly 15 requests/minute. In a
-  classroom with a shared key this fires within minutes. Each learner should
-  use their own key. Switching models does *not* reset the quota.
+  shared-key setup this fires within minutes. Each developer uses their own
+  key. Switching models does *not* reset the quota.
 - **400 with "role"** — you sent `"assistant"` instead of `"model"`.
 - **404 model not found** — check the exact string. It is `gemma-4-26b-a4b-it`,
   lowercase, with hyphens.
@@ -123,7 +125,7 @@ except errors.APIError as e:
 ## `client.chats` — know it exists, don't use it here
 
 ```python
-chat = client.chats.create(model=MODEL, config=...)
+chat = client.chats.create(model=settings.model, config=...)
 chat.send_message("first")
 chat.send_message("follow-up")        # SDK keeps the history for you
 ```
@@ -134,11 +136,10 @@ browser to own the history. Use `generate_content` with `to_contents()`.
 
 ## Gotchas
 
-- `load_dotenv()` must run before the `genai.Client(...)` line, not after.
-  Import order in a single-file app makes this easy to get wrong.
 - `temperature=0.3` is a good default for support answers; `1.0` (the SDK
   default) makes the bot chatty and inconsistent between demos.
 - Never `print(os.environ["GOOGLE_API_KEY"])` to "check it loaded." Print
   `bool(os.environ.get("GOOGLE_API_KEY"))` instead.
-- If the key is missing, return a canned reply rather than crashing on import —
-  the rest of the app can still be demoed.
+- If the key is missing, raise the 503 at call time, not at import — the
+  service must start without a key. `pydantic-settings` reads `.env` from the
+  current directory, so run from `backend/`.

@@ -1,6 +1,6 @@
 ---
 name: fastapi
-description: Build a small FastAPI backend that serves a static HTML page and exposes a JSON chat endpoint. Use when creating main.py, defining Pydantic request/response models, writing an async POST endpoint that calls an LLM, serving static/index.html from the same server, mounting StaticFiles, reading .env with python-dotenv, handling validation errors, or running uvicorn. Covers route ordering, CORS (and why you usually don't need it), lifespan, HTTPException, and the 422 error.
+description: Build the Caramel AI FastAPI backend — app factory, routers under /api, Pydantic schemas, CORS for the Vite dev server, serving frontend/dist in production. Use when creating main.py, defining Pydantic request/response models, writing an async POST endpoint that calls an LLM, serving static/index.html from the same server, mounting StaticFiles, reading .env with python-dotenv, handling validation errors, or running uvicorn. Covers route ordering, CORS (and why you usually don't need it), lifespan, HTTPException, and the 422 error.
 ---
 
 # FastAPI — one endpoint, one page, one port
@@ -13,59 +13,111 @@ config loading, error responses.
 ## Install and run
 
 ```bash
-pip install fastapi "uvicorn[standard]" python-dotenv
+pip install -e ".[dev]"                # from backend/ — deps and dev tools from pyproject.toml
 uvicorn main:app --reload --port 8000
 ```
 
 `--reload` watches `.py` files only. Editing `.env` or `kb/*.md` does **not**
 restart the server — restart it by hand or the change is invisible.
 
-## Minimal shape
+## Shape — app factory + routers
 
 ```python
+# app/main.py
 from pathlib import Path
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from .routers import chat, health, tickets
 
-app = FastAPI(title="Caramel AI")
-STATIC = Path(__file__).parent / "static"
+DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 
-class Message(BaseModel):
-    role: str = Field(pattern="^(user|assistant)$")
-    content: str = Field(min_length=1, max_length=4000)
+def create_app() -> FastAPI:
+    app = FastAPI(title="Caramel AI")
+    app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
+                       allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+    app.include_router(health.router, prefix="/api")
+    app.include_router(chat.router, prefix="/api")
+    app.include_router(tickets.router, prefix="/api")
+    if DIST.is_dir():                                   # production-style mode
+        app.mount("/", StaticFiles(directory=DIST, html=True), name="frontend")
+    return app
 
-class ChatRequest(BaseModel):
-    history: list[Message] = Field(min_length=1, max_length=50)
-
-class ChatResponse(BaseModel):
-    reply: str
-
-@app.post("/api/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest) -> ChatResponse:
-    if req.history[-1].role != "user":
-        raise HTTPException(400, "last message must be from the user")
-    reply = await ask_model([m.model_dump() for m in req.history])
-    return ChatResponse(reply=reply)
-
-@app.get("/")
-async def index():
-    return FileResponse(STATIC / "index.html")
-
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app = create_app()
 ```
 
-Pydantic does the input validation the PRD asks for. `max_length` on the
-message and on the list is the whole "validate user input" requirement — do
-not write a manual validator.
+```python
+# app/routers/chat.py
+from fastapi import APIRouter, Depends
+from ..deps import get_llm, get_retriever
+from ..errors import ApiError
+from ..llm import LLMClient
+from ..retrieval import Retriever
+from ..schemas import ChatRequest, ChatResponse
+
+router = APIRouter(tags=["chat"])
+
+@router.post("/chat", response_model=ChatResponse)
+async def chat(
+    req: ChatRequest,
+    retriever: Retriever = Depends(get_retriever),
+    llm: LLMClient = Depends(get_llm),
+) -> ChatResponse:
+    if req.history[-1].role != "user":
+        raise ApiError(400, "LAST_MESSAGE_NOT_USER", "The last message must be from the user.")
+    source, context = retriever.retrieve(req.history[-1].content)
+    reply = await llm.generate([m.model_dump() for m in req.history], context)
+    return ChatResponse(reply=reply, source=source)
+```
+
+Pydantic models in `schemas.py` are the input validation — `Field(min_length=1,
+max_length=4000)` on content, `min_length=1, max_length=50` on history,
+`EmailStr` on tickets. Do not write manual validators.
+
+## Error envelope and request IDs
+
+```python
+# app/errors.py
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        self.status, self.code, self.message = status, code, message
+
+def install_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def _api(request: Request, exc: ApiError):
+        return envelope(request, exc.status, exc.code, exc.message)
+
+    @app.exception_handler(RequestValidationError)
+    async def _val(request: Request, exc: RequestValidationError):
+        return envelope(request, 422, "VALIDATION_ERROR", "Request failed validation.")
+
+    @app.exception_handler(Exception)
+    async def _any(request: Request, exc: Exception):
+        log.exception("unhandled", extra={"request_id": request.state.request_id})
+        return envelope(request, 500, "INTERNAL_ERROR", "Something went wrong.")
+
+def envelope(request: Request, status: int, code: str, message: str) -> JSONResponse:
+    body = {"error": {"code": code, "message": message, "request_id": request.state.request_id}}
+    return JSONResponse(body, status_code=status, headers={"X-Request-ID": request.state.request_id})
+```
+
+Request-ID middleware (in `logging.py`) sets `request.state.request_id`
+from the incoming `X-Request-ID` or a new `uuid4`, and logs method, path,
+status, and duration on the way out. Never log bodies.
+
+Never raise `HTTPException` in routers — raise `ApiError` with a stable
+`code`; the frontend switches on it.
+
+
+
+Run from `backend/`: `uvicorn app.main:app --reload`.
 
 ## Route ordering
 
-Declare API routes **before** `app.mount(...)`. A mount at `/` with
+Include routers **before** `app.mount("/", ...)`. A mount at `/` with
 `html=True` swallows every path declared after it, and the symptom is a 404 on
-`/api/chat` with no useful error. Mounting at `/static` and serving `/` with
-`FileResponse` avoids the trap entirely.
+`/api/chat` with no useful error. In `create_app()` above the mount is last
+and conditional on `dist/` existing — dev mode never mounts it.
 
 ## Async endpoints and blocking calls
 
@@ -81,34 +133,19 @@ Never mix: `async def` + blocking call is the worst of both.
 
 ## CORS
 
-Not needed when FastAPI serves the page itself — same origin, no preflight.
-Only add it when the frontend runs on a different port (a Vite dev server on
-`:5173`):
-
-```python
-from fastapi.middleware.cors import CORSMiddleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
-    allow_methods=["POST"],
-    allow_headers=["Content-Type"],
-)
-```
-
-`allow_origins=["*"]` is fine for a classroom, but write the real origin so
-learners see what the setting is for.
+Needed in **dev only**, because the Vite dev server on `:5173` is a different
+origin from FastAPI on `:8000`. The Vite proxy (`/api` → `:8000`) avoids the
+browser ever seeing a cross-origin request, so the middleware is belt-and-
+braces — keep it, driven by `settings.cors_origins`, for clients that bypass the proxy. In
+production mode FastAPI serves `dist/` itself and CORS never triggers.
 
 ## Config and startup
 
-```python
-from dotenv import load_dotenv
-load_dotenv()                    # top of main.py, before anything reads os.environ
-```
+Settings come from `app/config.py` (`pydantic-settings`, reads `backend/.env`).
+Import `settings` from there; never `os.environ` in a router. Create the
+`google-genai` client once at module level in `llm.py`, not per request.
 
-Create the model client once at module level, not inside the endpoint. If it
-needs teardown, use `lifespan`; for a single HTTP client it does not.
-
-## Errors learners will hit
+## Common errors
 
 | Symptom | Cause |
 |---|---|
@@ -126,5 +163,7 @@ needs teardown, use `lifespan`; for a single HTTP client it does not.
 - Return `ChatResponse`, not a dict. `response_model` then validates output too
   and the docs page shows the real schema.
 - Don't log request bodies — they contain whatever the user typed.
-- One file is correct at this size. Split into `retrieval.py` / `llm.py` only
-  when `main.py` passes ~150 lines.
+- Tests: `from app.main import create_app`; `app.dependency_overrides[get_llm] =
+  lambda: FakeLLM()` so no test touches the network; assert the envelope shape
+  and `X-Request-ID` on error paths.
+- Run `pytest` from `backend/` so `.env` and relative imports resolve.

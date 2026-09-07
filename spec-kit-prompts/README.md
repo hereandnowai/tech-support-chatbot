@@ -12,6 +12,22 @@ Copilot Chat (agent mode), press Enter. Do them in order.
 | 5 | `05-tasks-to-issues.md` | `/speckit-taskstoissues` | one GitHub issue per task *(optional)* |
 | 6 | `06-implement.md` | `/speckit-implement` | the whole app |
 
+## Fastest route — one command for steps 2–6
+
+After step 1 (constitution, still manual), run from the repo root:
+
+```bash
+specify workflow run speckit \
+  -i integration=copilot \
+  -i spec="$(cat spec-kit-prompts/spec-input.txt)"
+```
+
+It chains specify → plan → tasks → implement, pausing twice for you to
+**approve** — after the spec (check it against `02-specify.md`) and after the
+plan (against `03-plan.md`). `spec-input.txt` is the body of `02-specify.md`
+without the slash command. Steps 4 and 6 run inside the workflow; you don't
+paste them. Step 5 (issues) is separate and optional.
+
 ## Before step 1 — install Spec Kit into this folder (once)
 
 ```bash
@@ -41,5 +57,9 @@ prompt text is identical.
 - **Tests are opt-in in Spec Kit.** Step 2 and step 4 ask for them explicitly.
   Without that, `tasks.md` has no test tasks and the hooks in `.github/hooks/`
   have nothing to run.
+- **`npm install` before class.** The frontend scaffold task runs
+  `npm create vite`, which needs the network. On corporate Wi-Fi this can
+  take minutes or fail; have learners pre-install Node 20+ and warm the npm
+  cache with any `npm create vite@latest` run the day before.
 - **Check the file, not the chat.** After each step open the file it created.
   The chat summary is often rosier than the file.

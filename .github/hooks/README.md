@@ -22,9 +22,9 @@ Copilot as a blocking error, and it must fix before the next task.
 
 ## Requirements
 
-- `pytest` installed in the project venv (`pip install pytest`). Missing → the
+- `pytest` installed in `backend/.venv` (it is in `backend/requirements.txt`). Missing → the
   hook says so and continues; it never blocks on setup problems.
-- Tests under `tests/test_*.py`. None yet → "no tests/ folder yet, continuing".
+- Tests under `backend/tests/test_*.py` (or `tests/` if no `backend/`). None yet → "no tests/ folder yet, continuing".
   Spec Kit's TDD ordering creates them before the code they cover.
 - Spec Kit tasks in `specs/<feature>/tasks.md` using `- [ ]` / `- [X]`.
 

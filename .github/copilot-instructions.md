@@ -1,47 +1,57 @@
 # Caramel AI — Copilot instructions
 
-This repo builds **Caramel AI**, a small IT-support chatbot, live in a two-hour
-training class. Read `prd.md` before writing any code — it is the source of
-truth for scope, stack, and what is deliberately left out.
+This repo builds **Caramel AI**, an IT-support assistant: React + TypeScript
+frontend, FastAPI backend, Gemma 4 via the Google AI Studio API. Read
+`prd.md` before writing any code — it is the source of truth for scope,
+architecture, API, quality gates, and what is out of scope for this release.
 
 ## Spec Kit
 
-The build is driven by Spec Kit. Stage prompts live in `spec-kit-prompts/`
-(paste in order). Artifacts land in `specs/<feature>/`; principles in
+The build is driven by Spec Kit. Stage prompts live in `spec-kit-prompts/`.
+Artifacts land in `specs/<feature>/`; principles in
 `.specify/memory/constitution.md`. When `spec.md`, `plan.md`, or `tasks.md`
 disagree with `prd.md`, the PRD wins — say so and follow the PRD.
 
-## Hard rules
+## Non-negotiables
 
-- The Google API key lives in `.env`, is read server-side, and never reaches the
-  browser. Never paste a key into code, HTML, or a commit.
-- Models: `gemma-4-26b-a4b-it` (primary), `gemma-4-31b-it` (fallback). Do not
-  substitute other models.
-- No database, no vector store, no embeddings, no auth. Retrieval is keyword
-  scoring over `kb/*.md`. If you find yourself adding `pip install chromadb`,
-  stop — that is a later phase.
-- The backend is stateless: the browser sends the full message history on every
-  turn. Do not add session storage or session IDs.
-- One endpoint: `POST /api/chat`. Do not add more unless `prd.md` changes.
+- **Stack:** React + TypeScript (Vite) in `frontend/`, FastAPI in
+  `backend/app/`. Dependencies are listed in `prd.md` §10; adding one
+  requires a stated reason in `plan.md`.
+- **Models:** `gemma-4-26b-a4b-it` (primary), `gemma-4-31b-it` (fallback),
+  selected by the `MODEL` setting. Do not substitute other models.
+- **Secrets and PII:** the API key is read from `backend/.env` by
+  `config.py` and never reaches the client. Names and emails are never
+  logged. Nothing secret in `VITE_*`.
+- **Stateless API; client-owned conversation.** No server-side sessions.
+- **Interfaces at the seams:** `Retriever`, `LLMClient`, `TicketRepository`
+  are protocols with one implementation each in this release. Code against
+  the protocol.
+- **API surface is `prd.md` §7.** Error responses use the envelope defined
+  there; every response carries `X-Request-ID`.
+- **`api/client.ts` is the only module that calls `fetch`.**
 
-## Style
+## Engineering standards
 
-- This is classroom code. Prefer the version a learner can read top-to-bottom in
-  one screen over the version that is more "correct."
-- Small functions, plain names, no abstractions with one caller.
-- Comments only where the *why* is non-obvious. No docstrings on 3-line functions.
-- Pin nothing exotic in `requirements.txt`; every dependency must justify its
-  install time on a corporate laptop.
+- Single-responsibility modules; split when a module has more than one
+  reason to change. Typed at every boundary: Pydantic on the API,
+  TypeScript types mirroring it in `types.ts`.
+- Backend: `async def` endpoints; the async `google-genai` client; routers
+  in `app/routers/`; exceptions mapped to the error envelope in
+  `errors.py`; structured logging with request IDs.
+- Frontend: functional components and hooks; CSS modules with tokens in
+  `styles/tokens.css`; native `<dialog>` for modals; no direct `fetch`
+  outside `api/client.ts`.
+- Tests accompany every change: pytest (LLM mocked) for the backend;
+  Vitest + Testing Library for hooks, the API client, and components.
+  `ruff`, `eslint`, and `tsc` must be clean. CI must be green.
+- Comments explain *why*, not *what*. No dead code, no TODOs left behind.
 
 ## Skills in `.github/skills/`
 
 | Skill | Load when |
 |---|---|
-| `gemini-api` | calling Gemma / Gemini through `google-genai` |
-| `fastapi` | writing the backend endpoint or serving the page |
-| `python-backend` | project layout, `.env`, venv, retrieval function |
-| `react-frontend` | only if the PRD is changed from vanilla HTML to React |
-| `langchain-langgraph` | only if the PRD is changed to use LangChain / LangGraph |
-
-The last two are *not* in the current PRD. Use them when explicitly asked, not
-by default.
+| `react-frontend` | anything under `frontend/` |
+| `fastapi` | routers, `main.py`, middleware, error handling, serving `dist/` |
+| `python-backend` | `backend/` layout, config, protocols, retrieval, tests, ruff |
+| `gemini-api` | `llm.py` — calling Gemma through `google-genai` |
+| `langchain-langgraph` | not in this release — only if the PRD changes |

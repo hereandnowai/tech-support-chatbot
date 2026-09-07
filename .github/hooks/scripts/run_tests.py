@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Copilot hook: run pytest after each Spec Kit task is ticked, and when the agent stops.
 
+Runs in backend/ if that folder exists (monorepo layout), otherwise the repo root.
+
 Usage (called by .github/hooks/*.json, not by hand):
     run_tests.py post-tool   # after every tool call; runs tests only if tasks.md gained an [X]
     run_tests.py stop        # when the agent says it is done; runs the full suite
@@ -68,13 +70,14 @@ def on_stop(payload: dict, root: Path) -> int:
 # ---------------------------------------------------------------- pytest
 
 def run_pytest(root: Path, why: str, blocking: bool) -> int:
-    py = venv_python(root)
-    if not tests_present(root):
+    test_root = root / "backend" if (root / "backend").is_dir() else root
+    py = venv_python(test_root) if (test_root / ".venv").exists() else venv_python(root)
+    if not tests_present(test_root):
         return ok(f"tests {why}: no tests/ folder yet, continuing")
 
     cmd = [str(py), "-m", "pytest", "-q", "-x", "--no-header", "-p", "no:cacheprovider"]
     try:
-        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=170)
+        proc = subprocess.run(cmd, cwd=test_root, capture_output=True, text=True, timeout=170)
     except FileNotFoundError:
         return ok(f"tests {why}: python not found at {py}, continuing")
     except subprocess.TimeoutExpired:
