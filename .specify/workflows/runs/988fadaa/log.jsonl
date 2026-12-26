@@ -1,0 +1,13 @@
+{"event": "step_started", "step_id": "specify", "type": "command", "timestamp": "2026-09-07T01:59:34.880854+00:00"}
+{"event": "step_completed", "step_id": "specify", "status": "completed", "timestamp": "2026-09-07T02:03:30.169471+00:00"}
+{"event": "step_started", "step_id": "review-spec", "type": "gate", "timestamp": "2026-09-07T02:03:30.170741+00:00"}
+{"event": "step_completed", "step_id": "review-spec", "status": "completed", "timestamp": "2026-09-07T02:14:09.132972+00:00"}
+{"event": "step_started", "step_id": "plan", "type": "command", "timestamp": "2026-09-07T02:14:09.134605+00:00"}
+{"event": "step_completed", "step_id": "plan", "status": "completed", "timestamp": "2026-09-07T02:17:25.259016+00:00"}
+{"event": "step_started", "step_id": "review-plan", "type": "gate", "timestamp": "2026-09-07T02:17:25.260653+00:00"}
+{"event": "step_completed", "step_id": "review-plan", "status": "completed", "timestamp": "2026-09-07T02:26:51.084491+00:00"}
+{"event": "step_started", "step_id": "tasks", "type": "command", "timestamp": "2026-09-07T02:26:51.089778+00:00"}
+{"event": "step_completed", "step_id": "tasks", "status": "completed", "timestamp": "2026-09-07T02:30:53.639898+00:00"}
+{"event": "step_started", "step_id": "implement", "type": "command", "timestamp": "2026-09-07T02:30:53.641845+00:00"}
+{"event": "step_completed", "step_id": "implement", "status": "completed", "timestamp": "2026-09-07T02:38:05.001047+00:00"}
+{"event": "workflow_finished", "status": "completed", "timestamp": "2026-09-07T02:38:05.001613+00:00"}
